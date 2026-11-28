@@ -1,0 +1,304 @@
+blueprint:
+  name: "VTherm sensor watchdog with automatic recovery"
+  author: coruscant187
+  source_url: https://github.com/coruscant187/vterm_sensor_watchdog/blob/main/Vterm_Sensor_Watchdog/Stable.yaml
+  description: >-
+    Switches heating off when the room temperature is invalid or the sensor
+    stops reporting, and back on once data is valid again, but only after a
+    pause it recorded itself. Target temperature and preset are not changed.
+    Works with Versatile Thermostat and any climate entity whose off mode
+    actually stops heating. This is an automation, not a hardware safety system.
+  domain: automation
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    sensors:
+      name: Sensors
+      icon: mdi:thermometer
+      input:
+        temperature_sensor:
+          name: Room temperature sensor
+          description: The temperature sensor used by the heating controller.
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+                  device_class: temperature
+        last_seen_sensor:
+          name: Sensor last-contact timestamp
+          description: >-
+            A sensor with device class timestamp whose state is a genuine ISO 8601
+            last-contact time, including a time zone. It should track reports from
+            the temperature sensor, for example the Zigbee2MQTT last_seen entity.
+            Do not use the last temperature change, an age in minutes, or a display
+            string such as "2 hours ago".
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+                  device_class: timestamp
+    thermostat_section:
+      name: Thermostat
+      icon: mdi:radiator
+      input:
+        thermostat:
+          name: Heating climate entity
+          description: >-
+            The controller that supports heat and off. For Versatile Thermostat,
+            select the virtual thermostat rather than its underlying radiator valve.
+          selector:
+            entity:
+              filter:
+                - domain: climate
+        pause_helper:
+          name: Pause ownership helper
+          description: >-
+            A dedicated input_boolean for this automation. Configure it to restore
+            its previous state after restart. Leave it off before first use.
+            Do not share it between rooms or automation instances.
+          selector:
+            entity:
+              filter:
+                - domain: input_boolean
+    timing:
+      name: Timing
+      icon: mdi:timer-outline
+      input:
+        max_age_minutes:
+          name: Maximum sensor contact age
+          description: >-
+            Choose a timeout longer than the sensor's longest normal reporting
+            interval, with some margin. The default is only a starting point.
+            An invalid temperature or invalid timestamp is treated as a fault
+            regardless of this timeout. Periodic checks may add up to one minute.
+          default: 180
+          selector:
+            number:
+              min: 1
+              max: 1440
+              step: 1
+              unit_of_measurement: min
+              mode: box
+        clock_skew_seconds:
+          name: Clock skew tolerance
+          description: >-
+            How far the last-contact timestamp may lie in the future before it is
+            treated as invalid. Useful when the timestamp is generated on another
+            host, such as a separate Zigbee2MQTT machine, whose clock runs slightly
+            ahead.
+          default: 30
+          selector:
+            number:
+              min: 0
+              max: 600
+              step: 1
+              unit_of_measurement: s
+              mode: box
+        startup_grace_seconds:
+          name: Startup grace period
+          description: >-
+            Wait for integrations to initialize before monitoring. Applies after a
+            Home Assistant start, after this automation is reloaded or re-enabled,
+            and after its settings are saved. Shutdown and recovery are not
+            evaluated during this period; the first check runs within a minute
+            after it ends.
+          default: 120
+          selector:
+            number:
+              min: 0
+              max: 600
+              step: 1
+              unit_of_measurement: s
+              mode: box
+    recovery:
+      name: Recovery options
+      icon: mdi:window-closed-variant
+      description: Optional settings that control when heating is resumed after a sensor pause.
+      collapsed: true
+      input:
+        window_sensors:
+          name: Window or door contacts blocking recovery (optional)
+          description: >-
+            Select contacts that must all be off (closed) before automatic recovery.
+            Open, unknown, or unavailable contacts block recovery. This only gates
+            recovery from a sensor pause; use your thermostat's window feature or
+            another automation for normal window control.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: binary_sensor
+        resume_conditions:
+          name: Additional recovery conditions (optional)
+          description: >-
+            All conditions must pass before automatic recovery, for example a
+            household heating-enable switch. These conditions do not prevent
+            shutdown. Leave empty if no additional recovery restrictions are needed.
+          default: []
+          selector:
+            condition: {}
+
+        manual_off_cancels:
+          name: Manual off cancels recovery
+          description: >-
+            When enabled, switching the thermostat off by a user from the Home
+            Assistant UI or app during a recorded pause clears the helper, so
+            heating is not resumed automatically. Off commands from automations,
+            scripts, or the device itself do not count.
+          default: false
+          selector:
+            boolean: {}
+triggers:
+  - trigger: time_pattern
+    id: periodic
+    minutes: "/1"
+  - trigger: state
+    id: sensor
+    entity_id: !input temperature_sensor
+  - trigger: state
+    id: sensor
+    entity_id: !input last_seen_sensor
+  - trigger: state
+    id: thermostat_heat
+    entity_id: !input thermostat
+    to: "heat"
+  - trigger: state
+    id: thermostat_off
+    entity_id: !input thermostat
+    to: "off"
+
+conditions: []
+
+actions:
+  - variables:
+      temperature_sensor: !input temperature_sensor
+      last_seen_sensor: !input last_seen_sensor
+      thermostat: !input thermostat
+      pause_helper: !input pause_helper
+      max_age_minutes: !input max_age_minutes
+      clock_skew_seconds: !input clock_skew_seconds
+      startup_grace_seconds: !input startup_grace_seconds
+      manual_off_cancels: !input manual_off_cancels
+      window_sensors: !input window_sensors
+  - variables:
+      trigger_id: "{{ trigger.id if trigger is defined and trigger.id is defined else 'manual' }}"
+      # The automation entity's state changes when Home Assistant starts and
+      # when the automation is reloaded, re-enabled, or saved. Triggering it
+      # does not change its state, so this measures time since setup.
+      in_grace: >-
+        {{ this is defined and this.last_changed is defined
+           and (now() - this.last_changed).total_seconds()
+               < (startup_grace_seconds | float(120)) }}
+      sensor_ok: &sensor_health >-
+        {% set contact = as_timestamp(states(last_seen_sensor), none) %}
+        {% set age = as_timestamp(now()) - contact if contact is not none else none %}
+        {{ is_number(states(temperature_sensor))
+           and age is not none
+           and -(clock_skew_seconds | float(30)) <= age
+               < (max_age_minutes | float(180)) * 60 }}
+      notification_id: "{{ 'heating_sensor_watchdog_' ~ pause_helper }}"
+
+  - choose:
+      - alias: Cancel recovery after a manual off by a user
+        conditions:
+          - condition: template
+            value_template: >-
+              {{ manual_off_cancels
+                 and trigger_id == 'thermostat_off'
+                 and is_state(pause_helper, 'on')
+                 and trigger.to_state.context.user_id is not none }}
+        sequence:
+          - action: input_boolean.turn_off
+            target:
+              entity_id: !input pause_helper
+          - action: persistent_notification.create
+            data:
+              notification_id: "{{ notification_id }}"
+              title: "{{ state_attr(thermostat, 'friendly_name') or thermostat }}: recovery canceled"
+              message: >-
+                The thermostat was switched off manually during a sensor pause.
+                Heating will not be resumed automatically.
+
+      - alias: Pause heating when sensor data is invalid or stale
+        conditions:
+          - condition: template
+            value_template: "{{ not in_grace and not sensor_ok }}"
+          - condition: template
+            value_template: >-
+              {{ is_state(thermostat, 'heat')
+                 or is_state(pause_helper, 'on') }}
+        sequence:
+          # Persist ownership before switching off. If the run is interrupted,
+          # a later evaluation can still recover this particular pause.
+          - if:
+              - condition: template
+                value_template: "{{ is_state(pause_helper, 'off') }}"
+            then:
+              - action: input_boolean.turn_on
+                target:
+                  entity_id: !input pause_helper
+              - action: persistent_notification.create
+                data:
+                  notification_id: "{{ notification_id }}"
+                  title: "{{ state_attr(thermostat, 'friendly_name') or thermostat }}: sensor pause"
+                  message: >-
+                    Temperature data is invalid, or the last sensor contact is
+                    invalid or at least {{ max_age_minutes }} minutes old.
+                    The watchdog is requesting heating off. Heating will be
+                    requested again when data is healthy and recovery is allowed.
+                    Temperature entity: {{ temperature_sensor }}.
+                    Last contact: {{ states(last_seen_sensor) }}.
+          # Retry off if someone or another automation requests heat while
+          # sensor data is still unhealthy. Do not spam off to idle entities.
+          - if:
+              - condition: template
+                value_template: "{{ is_state(thermostat, 'heat') }}"
+            then:
+              - action: climate.set_hvac_mode
+                target:
+                  entity_id: !input thermostat
+                data:
+                  hvac_mode: "off"
+
+      - alias: Resume a recorded sensor pause after recovery
+        conditions:
+          - condition: template
+            value_template: "{{ not in_grace and sensor_ok }}"
+          - condition: template
+            value_template: "{{ is_state(pause_helper, 'on') }}"
+          - condition: template
+            value_template: "{{ states(thermostat) in ['off', 'heat'] }}"
+          - condition: template
+            value_template: >-
+              {{ window_sensors | reject('is_state', 'off') | list | count == 0 }}
+        sequence:
+          # Extra conditions gate only recovery, never fault shutdown.
+          - condition: and
+            conditions: !input resume_conditions
+          - if:
+              - condition: template
+                value_template: "{{ is_state(thermostat, 'off') }}"
+            then:
+              - action: climate.set_hvac_mode
+                target:
+                  entity_id: !input thermostat
+                data:
+                  hvac_mode: "heat"
+          # Keep the helper on if the climate entity does not acknowledge heat.
+          # Entity acknowledgement is not proof of physical valve operation.
+          - wait_template: "{{ is_state(thermostat, 'heat') }}"
+            timeout: "00:00:10"
+            continue_on_timeout: false
+          # Recheck sensor health before relinquishing pause ownership.
+          - condition: template
+            value_template: *sensor_health
+          - action: input_boolean.turn_off
+            target:
+              entity_id: !input pause_helper
+          - action: persistent_notification.dismiss
+            data:
+              notification_id: "{{ notification_id }}"
+
+mode: single
+max_exceeded: silent
