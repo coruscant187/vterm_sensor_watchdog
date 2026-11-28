@@ -2,7 +2,7 @@
 
 Home Assistant blueprint that pauses heating when a room temperature sensor becomes unavailable or stops reporting, and resumes it automatically once valid data returns. Built for [Versatile Thermostat](https://github.com/jmcollin78/versatile_thermostat), but works with any climate entity that supports `heat` and `off`.
 
-[![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fcoruscant187%2Fvterm_sensor_watchdog%2Fblob%2Fmain%2FVterm_Sensor_Watchdog%2FStable.yaml)
+[![Import Blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fcoruscant187%2Fvterm_sensor_watchdog%2Fblob%2Fmain%2FVterm_Sensor_Watchdog%2Fvterm_sensor_watchdog.yaml)
 
 ## Requirements
 
