@@ -186,10 +186,12 @@ actions:
       # The automation entity's state changes when Home Assistant starts and
       # when the automation is reloaded, re-enabled, or saved. Triggering it
       # does not change its state, so this measures time since setup.
+      # In automations, this.last_changed is an ISO string, not a datetime.
       in_grace: >-
-        {{ this is defined and this.last_changed is defined
-           and (now() - this.last_changed).total_seconds()
-               < (startup_grace_seconds | float(120)) }}
+        {% set since = as_timestamp(this.last_changed, none)
+           if this is defined and this.last_changed is defined else none %}
+        {{ since is not none
+           and as_timestamp(now()) - since < (startup_grace_seconds | float(120)) }}
       sensor_ok: &sensor_health >-
         {% set contact = as_timestamp(states(last_seen_sensor), none) %}
         {% set age = as_timestamp(now()) - contact if contact is not none else none %}
