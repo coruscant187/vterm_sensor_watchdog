@@ -243,14 +243,35 @@ actions:
               - action: persistent_notification.create
                 data:
                   notification_id: "{{ notification_id }}"
-                  title: "{{ state_attr(thermostat, 'friendly_name') or thermostat }}: sensor pause"
+                  title: "{{ state_attr(thermostat, 'friendly_name') or thermostat }}: heating paused"
                   message: >-
-                    Temperature data is invalid, or the last sensor contact is
-                    invalid or at least {{ max_age_minutes }} minutes old.
-                    The watchdog is requesting heating off. Heating will be
-                    requested again when data is healthy and recovery is allowed.
-                    Temperature entity: {{ temperature_sensor }}.
-                    Last contact: {{ states(last_seen_sensor) }}.
+                    {%- set temp = states(temperature_sensor) -%}
+                    {%- set seen = states(last_seen_sensor) -%}
+                    {%- set contact = as_timestamp(seen, none) -%}
+                    {%- set ns = namespace(reasons=[]) -%}
+                    {%- if not is_number(temp) -%}
+                      {%- set ns.reasons = ns.reasons + ['Temperature sensor is ' ~ temp ~ '.'] -%}
+                    {%- endif -%}
+                    {%- if seen in ['unavailable', 'unknown'] -%}
+                      {%- set ns.reasons = ns.reasons + ['Last-contact sensor is ' ~ seen ~ '.'] -%}
+                    {%- elif contact is none -%}
+                      {%- set ns.reasons = ns.reasons + ['Last-contact timestamp is invalid: ' ~ seen ~ '.'] -%}
+                    {%- else -%}
+                      {%- set age = as_timestamp(now()) - contact -%}
+                      {%- if age < -(clock_skew_seconds | float(30)) -%}
+                        {%- set ns.reasons = ns.reasons + ['Last-contact timestamp is in the future: ' ~ seen ~ '.'] -%}
+                      {%- elif age >= (max_age_minutes | float(180)) * 60 -%}
+                        {%- set minutes = (age / 60) | int -%}
+                        {%- set ns.reasons = ns.reasons + ['Last sensor contact was '
+                            ~ ((minutes // 60) ~ ' h ' if minutes >= 60 else '')
+                            ~ (minutes % 60) ~ ' min ago.'] -%}
+                      {%- endif -%}
+                    {%- endif -%}
+                    {{ ns.reasons | join(' ') }}
+                    Heating resumes automatically once sensor data is valid again
+                    {%- if window_sensors | count > 0 %}
+                    and the selected windows are closed
+                    {%- endif -%}.
           # Retry off if someone or another automation requests heat while
           # sensor data is still unhealthy. Do not spam off to idle entities.
           - if:
