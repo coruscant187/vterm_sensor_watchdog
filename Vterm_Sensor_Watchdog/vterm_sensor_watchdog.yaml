@@ -1,7 +1,7 @@
 blueprint:
   name: "VTherm sensor watchdog with automatic recovery"
   author: coruscant187
-  source_url: https://github.com/coruscant187/vterm_sensor_watchdog/blob/main/Vterm_Sensor_Watchdog/vterm_sensor_watchdog.yaml
+  source_url: https://github.com/coruscant187/ha-vterm-sensor-watchdog/blob/main/Vterm_Sensor_Watchdog/vterm_sensor_watchdog.yaml
   description: >-
     Switches heating off when the room temperature is invalid or the sensor
     stops reporting, and back on once data is valid again, but only after a
